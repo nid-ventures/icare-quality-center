@@ -601,9 +601,17 @@ test.describe('Module Dossier médical — Parcours vaccinal et archives', () =>
   test('Démarrer un parcours vaccinal', async ({ page }) => {
     await openPatientFile(page, patient);
     const carePathway = new CarePathwayPage(page);
+    // Résumé patient volontairement lent : « Démarrer » est cliqué avant son retour. Les étapes du
+    // modèle ne dépendaient que de ce retour : le parcours était alors enregistré sans aucune étape
+    // (corrigé dans le frontend, ada84142). start() vérifie que le détail affiche « Étape 1 ».
+    await page.route('**/patients/*/summary', async route => {
+      await new Promise(resolve => setTimeout(resolve, 8000));
+      await route.continue().catch(() => {});
+    });
     await carePathway.openStartForm(VACCINAL.name);
     await carePathway.fillStartForm(new Date().toISOString().split('T')[0]);
     await carePathway.start();
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
   });
 
   test('Le parcours vaccinal en cours est affiché et ne peut plus être redémarré', async ({ page }) => {
