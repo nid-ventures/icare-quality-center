@@ -11,6 +11,8 @@ export type BillableActRow = {
   medical_act_id: number | null;
   invoice_id: number | null;
   medical_billable: string | null;
+  /** MEDICALBILLABLE (acte) ou TREATMENTROOM (salle) : medical_billable est l'id dans la table de ce type. */
+  type: string | null;
   status: number;
 };
 
@@ -28,10 +30,10 @@ export async function billableActRows(patientIdentifier: string): Promise<Billab
       connectTimeout: 10000,
     });
     const [rows] = await connection.query<mysql.RowDataPacket[]>(
-      'SELECT id, medical_act_id, invoice_id, medical_billable, status FROM billable_act WHERE patient_identifier = ? ORDER BY id',
+      'SELECT id, medical_act_id, invoice_id, medical_billable, type, status FROM billable_act WHERE patient_identifier = ? ORDER BY id',
       [patientIdentifier],
     );
-    return rows.map(r => ({ id: r.id, medical_act_id: r.medical_act_id, invoice_id: r.invoice_id, medical_billable: r.medical_billable, status: Number(r.status) }));
+    return rows.map(r => ({ id: r.id, medical_act_id: r.medical_act_id, invoice_id: r.invoice_id, medical_billable: r.medical_billable, type: r.type, status: Number(r.status) }));
   } catch (error) {
     test.info().annotations.push({ type: 'Contrôle en base sauté', description: String((error as Error).message ?? error).slice(0, 200) });
     return null;
@@ -63,7 +65,8 @@ export async function expectBillableActsInDb(
     expect.soft(orphans.length, `Actes orphelins (sans acte médical ni facture) : ${JSON.stringify(orphans)}`).toBe(expected.orphans ?? 0);
     expect.soft(attached.filter(r => !r.invoice_id).length, 'Lignes rattachées non facturées').toBe(expected.pending);
     expect.soft(attached.filter(r => !!r.invoice_id).length, 'Lignes rattachées facturées').toBe(expected.billed);
-    const keys = attached.map(r => `${r.medical_act_id}/${r.medical_billable}`);
+    // Un acte et une salle peuvent avoir le même id (tables différentes) : le type fait partie de la clé.
+    const keys = attached.map(r => `${r.medical_act_id}/${r.type}/${r.medical_billable}`);
     expect.soft(keys.filter((k, i) => keys.indexOf(k) !== i), 'Doublons (même acte médical, même acte à facturer)').toEqual([]);
   });
 }

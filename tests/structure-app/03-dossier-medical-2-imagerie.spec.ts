@@ -91,12 +91,19 @@ const confirmUpdate = async (page: Page) => {
  */
 async function foetusSheet(item: Locator, n: number): Promise<Locator> {
   const sheets = item.locator('app-echographie-simple-foetus');
-  const count = await sheets.count();
-  for (let i = 0; i < count; i++) {
-    const presentation = await sheets.nth(i).locator('[formcontrolname="presentation"]').inputValue();
-    if (presentation.startsWith(`Céphalique F${n}`)) return sheets.nth(i);
-  }
-  throw new Error(`Fiche du foetus ${n} introuvable parmi ${count} fiche(s)`);
+  // Juste après un rechargement, les champs des fiches peuvent être encore vides un instant : relu jusqu'à 15 s
+  let found: Locator | undefined;
+  let count = 0;
+  await expect.poll(async () => {
+    count = await sheets.count();
+    for (let i = 0; i < count; i++) {
+      const presentation = await sheets.nth(i).locator('[formcontrolname="presentation"]').inputValue().catch(() => '');
+      if (presentation.startsWith(`Céphalique F${n}`)) { found = sheets.nth(i); return true; }
+    }
+    return false;
+  }, { timeout: 15000, message: `Fiche du foetus ${n}` }).toBe(true).catch(() => {});
+  if (!found) throw new Error(`Fiche du foetus ${n} introuvable parmi ${count} fiche(s)`);
+  return found;
 }
 
 const visible = (page: Page, selector: string) => page.locator(selector).filter({ visible: true }).first();

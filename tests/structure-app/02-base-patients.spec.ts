@@ -364,8 +364,11 @@ test.describe('Module Base patients', () => {
       await detail.goToPersonContactTab();
       await test.step('Sans saisie : « Fermer » ferme la fenêtre directement', async () => {
         await detail.openAddPersonModal();
-        await modal.getByRole('button', { name: 'Fermer' }).click();
-        await expect(modal).toBeHidden();
+        // Un clic pendant l'animation d'ouverture de la fenêtre (Bootstrap « fade ») est ignoré : on reclique jusqu'à la fermeture
+        await expect(async () => {
+          if (await modal.isVisible()) await modal.getByRole('button', { name: 'Fermer' }).click({ timeout: 2000 });
+          await expect(modal).toBeHidden({ timeout: 1500 });
+        }).toPass({ timeout: 15000 });
         await dialog.expectClosed();
       });
       await test.step('Après saisie, « Fermer » : popup « Saisie non enregistrée »', async () => {
