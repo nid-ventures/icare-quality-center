@@ -417,7 +417,7 @@ test.describe('Module Dossier médical — Suivi des parcours de soins (homme, f
 
   // ---------------- Paramétrage et proposition selon le sexe ----------------
   test('Paramétrer 3 parcours (femmes, hommes, tous les sexes) avec tous les types d\'actes', async ({ page }) => {
-    const templates = await openTemplates(page);
+    let templates = await openTemplates(page);
     if (REUSED_STAMP) {
       // Parcours réutilisés : on vérifie seulement qu'ils existent avec leurs 2 étapes
       for (const template of [FEMMES, HOMMES, TOUS]) {
@@ -427,6 +427,9 @@ test.describe('Module Dossier médical — Suivi des parcours de soins (homme, f
     }
     for (const template of [FEMMES, HOMMES, TOUS]) {
       await test.step(`Parcours ${template.name} (${template.targetSex})`, async () => {
+        // Un modèle se saisit en plus de 8 min en visuel, les 3 dépassent la durée du jeton (30 min) :
+        // session refaite avant chaque modèle si elle expire bientôt, puis liste des modèles rouverte
+        if (await renewSessionIfExpiring(page, VISUAL > 1 ? 15 * 60 * 1000 : undefined)) templates = await openTemplates(page);
         const acts = await templates.create(template);
         selectedActs[template.name] = acts;
         for (const [i, stepActs] of acts.entries()) {
