@@ -87,7 +87,11 @@ export class ConsultationPage {
    */
   async goToConsultationTab() {
     await expect(this.consultationLink).toBeVisible();
-    await this.consultationLink.click();
+    // Un clic pendant le chargement du dashboard peut être perdu : recliqué tant que la liste n'est pas affichée
+    await expect(async () => {
+      if (!(await this.consultationsHeading.isVisible())) await this.consultationLink.click({ timeout: 5000 });
+      await expect(this.consultationsHeading).toBeVisible({ timeout: 5000 });
+    }).toPass({ timeout: 30000 });
   }
 
   /**

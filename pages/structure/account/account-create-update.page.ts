@@ -132,11 +132,16 @@ export class AccountCreateUpdatePage {
   /** « Fermer » ; après une saisie, l'application demande « SAISIE NON ENREGISTRÉE » : on ferme sans enregistrer. */
   async close(opts: { expectConfirm?: boolean } = {}) {
     const dialog = new UnsavedDialog(this.page);
-    await this.closeButton.click();
-    const confirm = await Promise.race([
-      dialog.root.waitFor({ timeout: 10000 }).then(() => true),
-      this.closeButton.waitFor({ state: 'hidden', timeout: 10000 }).then(() => false),
-    ]).catch(() => false);
+    // Un clic pendant l'animation d'ouverture de la fenêtre (Bootstrap « fade ») est ignoré : recliqué si rien ne se passe
+    let confirm: boolean | undefined;
+    for (let attempt = 0; attempt < 3 && confirm === undefined; attempt++) {
+      if (await this.closeButton.isVisible()) await this.closeButton.click();
+      confirm = await Promise.race([
+        dialog.root.waitFor({ timeout: 5000 }).then(() => true),
+        this.closeButton.waitFor({ state: 'hidden', timeout: 5000 }).then(() => false),
+      ]).catch(() => undefined);
+    }
+    confirm = confirm ?? false;
     if (opts.expectConfirm !== undefined) expect(confirm, 'Confirmation « Saisie non enregistrée » à la fermeture').toBe(opts.expectConfirm);
     if (confirm) {
       await dialog.expectOpen(/SAISIE NON ENREGISTRÉE/);
