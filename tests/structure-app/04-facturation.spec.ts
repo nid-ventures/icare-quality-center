@@ -626,6 +626,198 @@ test.describe('Module Facturation', () => {
   });
 
   // ======================================================================
+  // Produit facturé et site (structure NEST, front 737acf62 et eae60963)
+  // ======================================================================
+  test.describe('Produit facturé et site de la facture (NEST)', () => {
+    // NEST : « Produit facturé » pré-rempli d'après les actes cochés (chambre : Hospitalisation ;
+    // sinon Analyse ou Visite selon le montant le plus élevé, Analyse à égalité ; sinon à choisir),
+    // modifiable et alors plus remplacé ; « Site » sans valeur par défaut ; les deux obligatoires ;
+    // colonnes Produit et Site dans les exports des factures patients et garants.
+    // Ailleurs : ni l'un ni l'autre.
+    test.describe.configure({ mode: 'serial' });
+    const IS_NEST = (process.env.TENANT || 'nest').toLowerCase() === 'nest';
+    const COVER = { insurer: INSURER, rate: 80 };
+    let patient: DossierPatient;
+    const orders = { patient: '', garant: '' };
+
+    test.beforeAll(async ({ browser }) => {
+      test.setTimeout(DOSSIER_SETUP_TIMEOUT);
+      patient = await createDossierPatient(browser);
+    });
+
+    async function openBilling(portal: PortalPage, page: Page): Promise<BillingInvoicePage> {
+      const invoicePage = new BillingInvoicePage(page);
+      await portal.enterModule('Facturation');
+      await page.waitForURL('**/billing/billings-create');
+      await invoicePage.searchPatientByIdentifier(patient.identifier);
+      await invoicePage.selectFirstSearchResult();
+      return invoicePage;
+    }
+
+    /** Ligne de l'acte cochée ou décochée, prix saisi si demandé. */
+    async function setLine(invoicePage: BillingInvoicePage, act: string, amount: number | null) {
+      const row = await invoicePage.showPendingAct(act, true);
+      expect(row, `${act} dans le panier`).not.toBeNull();
+      if (amount === null) {
+        if (await invoicePage.isSelected(row!)) await invoicePage.toggleLine(row!);
+        await expect.poll(() => invoicePage.isSelected(row!), { message: `${act} décoché` }).toBe(false);
+      } else {
+        await invoicePage.priceInput(row!).fill(String(amount));
+        if (!await invoicePage.isSelected(row!)) await invoicePage.toggleLine(row!);
+        await expect.poll(() => invoicePage.isSelected(row!), { message: `${act} coché` }).toBe(true);
+      }
+    }
+
+    test('Hors NEST : ni produit facturé ni site dans la facture', async ({ portal, page }) => {
+      test.skip(IS_NEST, 'Structure NEST : champs attendus');
+      const invoicePage = await openBilling(portal, page);
+      await invoicePage.addAct(ACTS.cardio);
+      await invoicePage.setActAmount(ACTS.cardio.act, 5000);
+      await expect(invoicePage.preview.getByText(/Produit factur/)).toHaveCount(0);
+      await expect(invoicePage.siteSelect).toHaveCount(0);
+    });
+
+    test('Préparer : prise en charge à 80 %, une visite, une analyse et une consultation', async ({ portal, page }) => {
+      test.skip(!IS_NEST, 'Produit facturé et site : structure NEST uniquement');
+      await test.step('Prise en charge à 80 %', async () => {
+        await portal.enterModule('Base patients');
+        const patientPage = new PatientPage(page);
+        await patientPage.searchByName(patient.firstName, patient.lastName);
+        await patientPage.openPatient(patient.lastName);
+        await page.waitForURL('**/patient/patient-info-administration/**');
+        const carePage = new PatientCarePage(page);
+        await carePage.goToCareTab();
+        await carePage.addCover(COVER);
+      });
+      await test.step(`Ajouter ${ACTS.visite.act}, ${ACTS.glycemie.act} et ${ACTS.cardio.act}`, async () => {
+        const invoicePage = await openBilling(portal, page);
+        for (const act of [ACTS.visite, ACTS.glycemie, ACTS.cardio]) await invoicePage.addAct(act);
+      });
+    });
+
+    test('Produit facturé pré-rempli selon les actes cochés : Visite, Analyse, égalité, à choisir', async ({ portal, page }) => {
+      test.skip(!IS_NEST, 'Produit facturé et site : structure NEST uniquement');
+      const invoicePage = await openBilling(portal, page);
+      await expect(invoicePage.billedProductSelect, 'Champ « Produit facturé »').toBeVisible({ timeout: 15000 });
+      await expect(invoicePage.siteSelect, 'Champ « Site »').toBeVisible();
+      for (const [label, visite, analyse, consultation, expected] of [
+        ['Visite plus chère que l\'analyse', 8000, 3000, null, 'Visite'],
+        ['Analyse plus chère que la visite', 3000, 8000, null, 'Analyse'],
+        ['Montants égaux : Analyse', 5000, 5000, null, 'Analyse'],
+        ['Visite seule', 5000, null, null, 'Visite'],
+        ['Analyse seule', null, 5000, null, 'Analyse'],
+        ['Consultation seule (ni analyse, ni visite, ni chambre) : à choisir', null, null, 7000, ''],
+      ] as const) {
+        await test.step(`${label} → ${expected || 'à choisir'}`, async () => {
+          await setLine(invoicePage, ACTS.visite.act, visite);
+          await setLine(invoicePage, ACTS.glycemie.act, analyse);
+          await setLine(invoicePage, ACTS.cardio.act, consultation);
+          await expect.poll(() => invoicePage.billedProduct(), { message: `Produit facturé : ${label}` }).toBe(expected);
+        });
+      }
+      await test.step('Site : aucune valeur par défaut', async () => {
+        expect(await invoicePage.site(), 'Site à choisir').toBe('');
+      });
+    });
+
+    test('Produit et site obligatoires : émission refusée avec un message', async ({ portal, page }) => {
+      test.skip(!IS_NEST, 'Produit facturé et site : structure NEST uniquement');
+      const invoicePage = await openBilling(portal, page);
+      // Seule la consultation cochée : produit à choisir
+      await setLine(invoicePage, ACTS.visite.act, null);
+      await setLine(invoicePage, ACTS.glycemie.act, null);
+      await setLine(invoicePage, ACTS.cardio.act, 7000);
+      await expect.poll(() => invoicePage.billedProduct()).toBe('');
+      let posted = false;
+      page.on('request', r => { if (/\/invoices$/.test(r.url().split('?')[0]) && r.method() === 'POST') posted = true; });
+      await test.step('Sans produit : « Choisissez le produit facturé »', async () => {
+        await invoicePage.generateButton.click();
+        await expect(page.getByText('Choisissez le produit facturé').first()).toBeVisible({ timeout: 5000 });
+        await expect(invoicePage.preview.getByText('Le produit facturé est obligatoire')).toBeVisible();
+        await expect(invoicePage.preview.getByText('Le site est obligatoire')).toBeVisible();
+        await expect(page.getByText(/Émettre la facture pour ces actes/i), 'Pas de confirmation').toHaveCount(0);
+      });
+      await test.step('Produit choisi, sans site : « Choisissez le site »', async () => {
+        await invoicePage.chooseBilledProduct('Visite');
+        await expect(invoicePage.preview.getByText('Le produit facturé est obligatoire')).toHaveCount(0);
+        await invoicePage.generateButton.click();
+        await expect(page.getByText('Choisissez le site').first()).toBeVisible({ timeout: 5000 });
+        await expect(invoicePage.preview.getByText('Le site est obligatoire')).toBeVisible();
+        await expect(page.getByText(/Émettre la facture pour ces actes/i), 'Pas de confirmation').toHaveCount(0);
+      });
+      await test.step('Site choisi : plus de message d\'erreur', async () => {
+        await invoicePage.chooseSite('Clinique');
+        await expect(invoicePage.preview.getByText('Le site est obligatoire')).toHaveCount(0);
+      });
+      expect(posted, 'Aucune facture envoyée au serveur').toBe(false);
+    });
+
+    test('Produit choisi à la main : plus remplacé quand les actes cochés changent', async ({ portal, page }) => {
+      test.skip(!IS_NEST, 'Produit facturé et site : structure NEST uniquement');
+      const invoicePage = await openBilling(portal, page);
+      await setLine(invoicePage, ACTS.cardio.act, null);
+      await setLine(invoicePage, ACTS.visite.act, 8000);
+      await expect.poll(() => invoicePage.billedProduct()).toBe('Visite');
+      await invoicePage.chooseBilledProduct('Hospitalisation');
+      await setLine(invoicePage, ACTS.glycemie.act, 20000);
+      await setLine(invoicePage, ACTS.visite.act, null);
+      await expect.poll(() => invoicePage.billedProduct(), { message: 'Choix manuel conservé' }).toBe('Hospitalisation');
+    });
+
+    test('Une chambre cochée : produit « Hospitalisation »', async ({ portal, page }) => {
+      test.skip(!IS_NEST, 'Produit facturé et site : structure NEST uniquement');
+      // Nouvelle page : le choix manuel du test précédent n'est plus retenu
+      const invoicePage = await openBilling(portal, page);
+      await setLine(invoicePage, ACTS.visite.act, null);
+      await setLine(invoicePage, ACTS.cardio.act, null);
+      await setLine(invoicePage, ACTS.glycemie.act, 20000);
+      await expect.poll(() => invoicePage.billedProduct(), { message: 'Analyse seule' }).toBe('Analyse');
+      await invoicePage.addAct({ ...ACTS.chambre, days: 2 });
+      await invoicePage.setActAmount(ACTS.chambre.act, 15000);
+      await expect.poll(() => invoicePage.billedProduct(), { message: 'Chambre cochée (même moins chère que l\'analyse)' }).toBe('Hospitalisation');
+      await setLine(invoicePage, ACTS.chambre.act, null);
+      await expect.poll(() => invoicePage.billedProduct(), { message: 'Chambre décochée' }).toBe('Analyse');
+    });
+
+    test('Émettre la facture avec « Analyse » et « Clinique »', async ({ portal, page }) => {
+      test.skip(!IS_NEST, 'Produit facturé et site : structure NEST uniquement');
+      test.setTimeout(Number(process.env.SLOWMO) > 0 ? 900000 : 180000);
+      const invoicePage = await openBilling(portal, page);
+      for (const act of [ACTS.visite.act, ACTS.cardio.act, ACTS.chambre.act]) await setLine(invoicePage, act, null);
+      await setLine(invoicePage, ACTS.glycemie.act, 10000);
+      await expect.poll(() => invoicePage.billedProduct()).toBe('Analyse');
+      await invoicePage.chooseSite('Clinique');
+      const sent = page.waitForRequest(r => /\/invoices$/.test(r.url().split('?')[0]) && r.method() === 'POST');
+      await invoicePage.generateInvoice();
+      const body = (await sent).postDataJSON() ?? {};
+      expect.soft(body.billedProduct, 'Produit envoyé au serveur').toBe('ANALYSE');
+      expect.soft(body.siteId, 'Site envoyé au serveur').toBe('CLINIQUE');
+      expect.soft(body.siteName, 'Nom du site envoyé au serveur').toBe('Clinique');
+      orders.patient = (await new BillingListPatientPage(page).invoicesOf(patient.identifier))[0].order;
+      await portal.openMenu('Factures garants', '**/billing/billings-garants');
+      orders.garant = (await new BillingListGarantPage(page).invoicesOf(patient.identifier))[0].order;
+    });
+
+    test('Exports des factures patients et garants : colonnes Produit et Site', async ({ portal, page }) => {
+      test.skip(!IS_NEST, 'Produit facturé et site : structure NEST uniquement');
+      for (const side of ['patient', 'garant'] as const) {
+        await test.step(`Factures ${side}s : export CSV`, async () => {
+          const list = side === 'patient' ? new BillingListPatientPage(page) : new BillingListGarantPage(page);
+          await portal.enterModule('Facturation');
+          await portal.openMenu(side === 'patient' ? 'Factures patients' : 'Factures garants', side === 'patient' ? '**/billing/billings-patients' : '**/billing/billings-garants');
+          await list.invoicesOf(patient.identifier);
+          const rows = await list.exportCsvRows();
+          expect(Object.keys(rows[0] ?? {}), 'Colonnes Produit et Site').toEqual(expect.arrayContaining(['Produit', 'Site']));
+          const row = rows.find(r => r.Numero_Facture === orders[side]);
+          expect(row, `Facture ${orders[side]} dans l'export`).toBeTruthy();
+          expect.soft(row!.Produit, 'Produit facturé enregistré').toBe('Analyse');
+          expect.soft(row!.Site, 'Site enregistré').toBe('Clinique');
+        });
+      }
+    });
+  });
+
+  // ======================================================================
   // Cycle de vie d'une facture : détail, impression, suppression liée, actes de nouveau à facturer
   // ======================================================================
   test.describe("Cycle de vie d'une facture", () => {

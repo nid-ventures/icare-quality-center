@@ -614,6 +614,48 @@ test.describe('Module Reporting', () => {
       expect.soft(pending.status, `${NOT_BILLED.act} : toujours non facturé`).toMatch(/non\s+factur/i);
     });
 
+    test('Export de la liste des actes : quotes-parts patient et garant, garant, statut puis date', async ({ portal, page }) => {
+      // Front 14c8c8e3 : colonnes Quote_Part_Patient / Quote_Part_Garant / Garant ajoutées ;
+      // Statut et Date_de_enregistrement n'échangent plus leurs valeurs
+      const amount = (value: string | undefined) => Number((value ?? '').replace(/[^\d.-]/g, '')) || 0;
+      const actsPage = await openActsList(portal, page);
+      await actsPage.searchActs({ patientIdentifier: patient.identifier });
+      const find = (rows: Record<string, string>[], act: string) => rows.find(r => (r.Actes ?? '').toUpperCase().includes(act.toUpperCase()));
+      // Quotes-parts lues dans la facture après la recherche : export refait jusqu'à ce qu'elles y soient
+      let rows: Record<string, string>[] = [];
+      await expect.poll(async () => {
+        rows = await actsPage.exportCsvRows();
+        return find(rows, BILLED.act)?.Quote_Part_Garant ?? '';
+      }, { timeout: 30000, message: `Quote-part garant de ${BILLED.act} dans l'export` }).toMatch(/\d/);
+      expect(Object.keys(rows[0] ?? {}), 'Colonnes de l\'export').toEqual(expect.arrayContaining(
+        ['Montant', 'Quote_Part_Patient', 'Quote_Part_Garant', 'Garant', 'Statut', 'Date_de_enregistrement']));
+
+      const billed = find(rows, BILLED.act)!;
+      await test.step(`${BILLED.act} facturé à 80 % : 2 000 patient, 8 000 garant`, async () => {
+        expect.soft(amount(billed.Montant), 'Montant').toBe(10000);
+        expect.soft(amount(billed.Quote_Part_Patient), 'Quote-part patient (20 %)').toBe(2000);
+        expect.soft(amount(billed.Quote_Part_Garant), 'Quote-part garant (80 %)').toBe(8000);
+        expect.soft(billed.Garant.toUpperCase(), 'Nom du garant').toContain(INSURER.split(' (')[0].toUpperCase());
+        expect.soft(billed.Statut, 'Colonne Statut : le statut').toMatch(/^\s*factur/i);
+        expect.soft(billed.Date_de_enregistrement, 'Colonne Date : une date, pas le statut').toMatch(/\d/);
+        expect.soft(billed.Date_de_enregistrement, 'Colonne Date : une date, pas le statut').not.toMatch(/factur/i);
+      });
+
+      const pending = find(rows, NOT_BILLED.act);
+      await test.step(`${NOT_BILLED.act} non facturé : ni quote-part ni garant`, async () => {
+        expect(pending, `${NOT_BILLED.act} dans l'export`).toBeTruthy();
+        expect.soft(pending!.Quote_Part_Patient, 'Quote-part patient').toMatch(/^-?$/);
+        expect.soft(pending!.Quote_Part_Garant, 'Quote-part garant').toMatch(/^-?$/);
+        expect.soft(pending!.Garant, 'Garant').toMatch(/^-?$/);
+        expect.soft(pending!.Statut, 'Colonne Statut').toMatch(/non\s+factur/i);
+        expect.soft(pending!.Date_de_enregistrement, 'Colonne Date').not.toMatch(/factur/i);
+      });
+
+      const excel = await actsPage.exportFile('Excel');
+      expect.soft(excel.name, 'Fichier Excel').toMatch(/\.xlsx$/);
+      expect.soft(excel.content.subarray(0, 2).toString(), 'Fichier xlsx (zip)').toBe('PK');
+    });
+
     test('Rechercher les actes par chaque critère', async ({ portal, page }) => {
       // Six recherches, chacune attend la réponse de Réinitialiser puis celle de Rechercher : plus de 30 s
       test.setTimeout(Number(process.env.SLOWMO) > 0 ? 900000 : 120000);

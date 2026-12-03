@@ -56,7 +56,8 @@ export class PortalPage {
 
   async expectLoaded() {
     await this.page.waitForURL('**/modules');
-    await expect(this.modulesHeading).toBeVisible();
+    // Premier affichage d'une nouvelle fenêtre : bundles de ng serve et configuration des modules à charger
+    await expect(this.modulesHeading).toBeVisible({ timeout: 30000 });
     await expect(this.modulesRegion).toBeVisible();
   }
 

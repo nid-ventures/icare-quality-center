@@ -1,5 +1,6 @@
 // pages/structure/my-space/reporting.page.ts
 import { type Page, type Locator, expect } from '@playwright/test';
+import { parseCsvLine } from '../billing/billing-list.page';
 
 /**
  * Reporting médical (`/my-space/reporting/prestations`, `MedicalActsComponent`) : 4 onglets
@@ -360,6 +361,28 @@ export class BillableBillingReportingPage {
       });
     }
     return result;
+  }
+
+  /**
+   * Exporte les actes affichés (bouton Excel ou CSV de la liste) et renvoie le fichier téléchargé.
+   * Les quotes-parts patient / garant et le nom du garant sont lus après la recherche, dans la
+   * facture de chaque acte facturé (front 14c8c8e3).
+   */
+  async exportFile(format: 'Excel' | 'CSV'): Promise<{ name: string; content: Buffer }> {
+    const download = this.page.waitForEvent('download', { timeout: 60000 });
+    // Nom accessible précédé du caractère de l'icône (« CSV »)
+    await this.page.locator('app-export').getByRole('button', { name: new RegExp(`(^|\\W)${format}\\s*$`) }).click();
+    const file = await download;
+    const fs = await import('fs');
+    return { name: file.suggestedFilename(), content: fs.readFileSync(await file.path()) };
+  }
+
+  /** Export CSV : une ligne par acte affiché, colonnes nommées d'après l'en-tête. */
+  async exportCsvRows(): Promise<Record<string, string>[]> {
+    const { name, content } = await this.exportFile('CSV');
+    expect(name, 'Fichier CSV').toMatch(/\.csv$/);
+    const [header, ...lines] = content.toString('utf8').replace(/^﻿/, '').split(/\r?\n/).filter(l => l.trim()).map(parseCsvLine);
+    return lines.map(cells => Object.fromEntries(header.map((h, i) => [h.trim(), (cells[i] ?? '').trim()])));
   }
 
   /** Supprime l'acte de la ligne (bouton de suppression puis confirmation). */

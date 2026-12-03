@@ -269,8 +269,12 @@ test.describe('Module Dossier médical — Imagerie', () => {
     async function expectFoetuses(page: Page, item: Locator, expected: [number, FilledValues][]) {
       await expect(item.locator(FOETUS), `${expected.length} fiche(s) foetus`).toHaveCount(expected.length, { timeout: 15000 });
       await expect(item.locator('[formcontrolname="nombreEmbryon"]'), "Nombre d'embryons").toHaveValue(String(expected.length));
+      // Une fiche réenregistrée est recréée (nouvel id) : l'ordre des fiches peut s'inverser pendant le
+      // chargement, la fiche est donc recherchée de nouveau à chaque essai
       for (const [n, values] of expected) {
-        await new ConsultationFormPage(page, await foetusSheet(item, n)).expectValues(foetusFields(n), values);
+        await expect(async () => {
+          await new ConsultationFormPage(page, await foetusSheet(item, n)).expectValues(foetusFields(n), values);
+        }, `Fiche du foetus ${n}`).toPass({ timeout: 40000 });
       }
     }
 

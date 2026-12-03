@@ -364,7 +364,7 @@ export class BillingListGarantPage extends BillingListPage {
 }
 
 /** Ligne CSV (virgules, champs éventuellement entre guillemets, "" pour un guillemet). */
-function parseCsvLine(line: string): string[] {
+export function parseCsvLine(line: string): string[] {
     const cells: string[] = [];
     let cell = '';
     let quoted = false;

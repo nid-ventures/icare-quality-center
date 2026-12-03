@@ -25,9 +25,12 @@ export class BillingInvoicePage {
     // Panier
     readonly cart: Locator;
     private readonly lines: Locator;
-    private readonly preview: Locator;
+    readonly preview: Locator;
     private readonly coverSelect: Locator;
     readonly generateButton: Locator;
+    /** Structure NEST (front eae60963) : produit facturé et site, obligatoires pour émettre. */
+    readonly billedProductSelect: Locator;
+    readonly siteSelect: Locator;
 
     // Fenêtre "Ajouter des actes"
     readonly addActModal: Locator;
@@ -49,7 +52,12 @@ export class BillingInvoicePage {
         this.cart = page.locator('app-billing-cart');
         this.lines = this.cart.locator('.acts-row.act');
         this.preview = this.cart.locator('aside.invoice-preview');
-        this.coverSelect = this.preview.locator('ng-select');
+        // Sélecteur placé juste après son libellé : sur NEST, « Produit facturé » et « Site » ont aussi le leur (front eae60963)
+        const selectAfter = (label: RegExp) => this.preview.locator('label.form-label-modern').filter({ hasText: label })
+            .locator('xpath=following-sibling::ng-select[1]');
+        this.coverSelect = selectAfter(/^\s*Prise en charge/);
+        this.billedProductSelect = selectAfter(/^\s*Produit factur/);
+        this.siteSelect = selectAfter(/^\s*Site/);
         this.generateButton = this.preview.getByRole('button', { name: /Valider et émettre la facture/ });
 
         this.addActModal = page.locator('.ama-card');
@@ -587,8 +595,66 @@ export class BillingInvoicePage {
         await expect(this.generateButton).toBeEnabled({ timeout: 10000 });
     }
 
+    // ======================== Produit facturé et site (NEST) ========================
+
+    /** Valeur affichée d'un sélecteur (libellé choisi), '' si rien n'est choisi. */
+    private async selectedLabel(select: Locator): Promise<string> {
+        const value = select.locator('.ng-value-label');
+        return await value.count() > 0 ? ((await value.first().textContent()) ?? "").trim() : '';
+    }
+
+    private async chooseIn(select: Locator, label: string): Promise<void> {
+        await select.locator('.ng-select-container').click();
+        const option = this.page.locator('.ng-dropdown-panel:visible .ng-option').filter({ hasText: label }).first();
+        await expect(option, `Option "${label}" proposée`).toBeVisible({ timeout: 10000 });
+        await option.click();
+        await expect.poll(() => this.selectedLabel(select)).toBe(label);
+    }
+
+    /** Champs « Produit facturé » et « Site » affichés (structure NEST). */
+    async hasProductAndSite(): Promise<boolean> {
+        return this.siteSelect.isVisible().catch(() => false);
+    }
+
+    /** Produit facturé affiché (Analyse, Visite, Hospitalisation), '' si à choisir. */
+    async billedProduct(): Promise<string> {
+        return this.selectedLabel(this.billedProductSelect);
+    }
+
+    async chooseBilledProduct(label: 'Analyse' | 'Visite' | 'Hospitalisation'): Promise<void> {
+        await this.chooseIn(this.billedProductSelect, label);
+    }
+
+    /** Site affiché (Plateau médical, Clinique), '' si à choisir. */
+    async site(): Promise<string> {
+        return this.selectedLabel(this.siteSelect);
+    }
+
+    async chooseSite(label: 'Plateau médical' | 'Clinique'): Promise<void> {
+        await this.chooseIn(this.siteSelect, label);
+    }
+
+    /** Retire le produit facturé choisi (croix du sélecteur). */
+    async clearBilledProduct(): Promise<void> {
+        if (await this.billedProductSelect.locator('.ng-value').count() === 0) return;
+        await this.billedProductSelect.hover();
+        await this.billedProductSelect.locator('.ng-clear-wrapper').click();
+        await expect(this.billedProductSelect.locator('.ng-value')).toHaveCount(0);
+    }
+
+    /**
+     * Sur NEST, renseigne ce qui manque pour émettre : site (Plateau médical par défaut) et produit
+     * facturé s'il n'est pas pré-rempli (Visite par défaut). Sans effet ailleurs.
+     */
+    async fillProductAndSiteIfRequired(defaults: { product?: 'Analyse' | 'Visite' | 'Hospitalisation'; site?: 'Plateau médical' | 'Clinique' } = {}): Promise<void> {
+        if (!await this.hasProductAndSite()) return;
+        if (await this.billedProduct() === '') await this.chooseBilledProduct(defaults.product ?? 'Visite');
+        if (await this.site() === '') await this.chooseSite(defaults.site ?? 'Plateau médical');
+    }
+
     /** "Valider et émettre la facture", confirmation, puis liste des factures du patient. */
     async generateInvoice(): Promise<void> {
+        await this.fillProductAndSiteIfRequired();
         await this.expectGenerateButtonEnabled();
         await this.generateButton.click();
         await expect(this.page.getByText(/Émettre la facture pour ces actes/i)).toBeVisible();
