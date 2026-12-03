@@ -1,5 +1,6 @@
 // pages/structure/billing/billing-list.page.ts
 import { type Page, type Locator, expect, test } from '@playwright/test';
+import { isNestTenant } from '../../../test-data/tenants';
 
 export interface BillingRowData {
     invoiceOrder: string;
@@ -43,7 +44,7 @@ abstract class BillingListPage {
     protected abstract readonly heading: RegExp;
     protected abstract readonly detailId: string;
     /** Colonnes (1 = première) */
-    protected abstract readonly col: { date: number; order: number; patient: number; garant?: number; phone: number; billedBy: number; amount: number };
+    protected abstract get col(): { date: number; order: number; product: number; site?: number; patient: number; garant?: number; phone: number; billedBy: number; amount: number };
 
     protected readonly form: Locator;
     protected readonly invoiceOrderInput: Locator;
@@ -261,6 +262,19 @@ abstract class BillingListPage {
         return detail;
     }
 
+    /** Produit facturé et site (NEST, sinon '') affichés sur la ligne de la facture N° `order`. */
+    async productAndSiteOf(order: string): Promise<{ product: string; site: string }> {
+        const row = this.rowOf(order).first();
+        await expect(row, `Facture ${order} listée`).toBeVisible({ timeout: 10000 });
+        const text = async (index?: number) => index ? ((await row.locator(`td:nth-child(${index})`).textContent()) ?? '').trim() : '';
+        return { product: await text(this.col.product), site: await text(this.col.site) };
+    }
+
+    /** Titres des colonnes de la liste. */
+    async columnTitles(): Promise<string[]> {
+        return (await this.page.locator('table.compact-table thead th').allTextContents()).map(t => t.replace(/\s+/g, ' ').trim());
+    }
+
     /** Supprime la facture N° `order` (confirmation comprise). */
     async deleteInvoice(order: string): Promise<void> {
         await this.deleteRow(this.rowOf(order).first());
@@ -322,7 +336,8 @@ abstract class BillingListPage {
 export class BillingListPatientPage extends BillingListPage {
     protected readonly heading = /^\s*Factures patients/;
     protected readonly detailId = 'detail_invoice';
-    protected readonly col = { date: 1, order: 2, patient: 3, phone: 4, billedBy: 5, amount: 6 };
+    // Produit (toutes les structures) puis Site (NEST) après le N° de facture, depuis le front d999f452
+    protected get col() { return listColumns(false); }
 
     async getFirstRowData(): Promise<BillingRowData> {
         return this.rowData(this.firstRow);
@@ -333,10 +348,10 @@ export class BillingListPatientPage extends BillingListPage {
 export class BillingListGarantPage extends BillingListPage {
     protected readonly heading = /^\s*Factures garants/;
     protected readonly detailId = 'detail_invoice_garant';
-    protected readonly col = { date: 1, order: 2, patient: 3, garant: 4, phone: 5, billedBy: 6, amount: 7 };
+    protected get col() { return listColumns(true); }
 
     async getFirstRowData(): Promise<BillingGarantRowData> {
-        return { ...(await this.rowData(this.firstRow)), garant: await this.cell(this.firstRow, 4) };
+        return { ...(await this.rowData(this.firstRow)), garant: await this.cell(this.firstRow, this.col.garant!) };
     }
 
     /** Choisit un garant dans le sélecteur "Garant" (texte normalisé exact). */
@@ -478,4 +493,16 @@ async function interceptPrint(page: Page): Promise<void> {
             return result;
         };
     });
+}
+
+/**
+ * Colonnes des listes de factures : Date, N° facture, Produit, Site (NEST seulement), Patient,
+ * Garant (factures garants), Téléphone, Facturé par, Montant.
+ */
+function listColumns(garant: boolean) {
+    const site = isNestTenant();
+    let next = 4 + (site ? 1 : 0);
+    const patient = next++;
+    const garantCol = garant ? next++ : undefined;
+    return { date: 1, order: 2, product: 3, site: site ? 4 : undefined, patient, garant: garantCol, phone: next++, billedBy: next++, amount: next++ };
 }

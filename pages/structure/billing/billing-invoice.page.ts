@@ -611,8 +611,8 @@ export class BillingInvoicePage {
         await expect.poll(() => this.selectedLabel(select)).toBe(label);
     }
 
-    /** Champs « Produit facturé » et « Site » affichés (structure NEST). */
-    async hasProductAndSite(): Promise<boolean> {
+    /** Champ « Site » affiché (structure NEST ; le produit facturé est demandé partout depuis le front d999f452). */
+    async hasSite(): Promise<boolean> {
         return this.siteSelect.isVisible().catch(() => false);
     }
 
@@ -643,13 +643,14 @@ export class BillingInvoicePage {
     }
 
     /**
-     * Sur NEST, renseigne ce qui manque pour émettre : site (Plateau médical par défaut) et produit
-     * facturé s'il n'est pas pré-rempli (Visite par défaut). Sans effet ailleurs.
+     * Renseigne ce qui manque pour émettre : produit facturé s'il n'est pas pré-rempli (Visite par
+     * défaut, toutes les structures) et, sur NEST, site (Plateau médical par défaut).
      */
     async fillProductAndSiteIfRequired(defaults: { product?: 'Analyse' | 'Visite' | 'Hospitalisation'; site?: 'Plateau médical' | 'Clinique' } = {}): Promise<void> {
-        if (!await this.hasProductAndSite()) return;
-        if (await this.billedProduct() === '') await this.chooseBilledProduct(defaults.product ?? 'Visite');
-        if (await this.site() === '') await this.chooseSite(defaults.site ?? 'Plateau médical');
+        if (await this.billedProductSelect.isVisible().catch(() => false) && await this.billedProduct() === '') {
+            await this.chooseBilledProduct(defaults.product ?? 'Visite');
+        }
+        if (await this.hasSite() && await this.site() === '') await this.chooseSite(defaults.site ?? 'Plateau médical');
     }
 
     /** "Valider et émettre la facture", confirmation, puis liste des factures du patient. */

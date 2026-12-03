@@ -222,8 +222,16 @@ async function realizeAllActs(page: Page, patient: DossierPatient, pathway: stri
         verify = await realize(await expandAct(current, i), title, reopen);
       } catch (error) {
         await page.reload();
+        // Session refusée pendant l'enregistrement (401 : retour à la connexion, même avec un jeton
+        // encore valide en apparence) : reconnexion puis parcours rouvert
+        const hero = page.locator('.pw-hero');
+        const login = page.getByRole('heading', { name: 'Connexion' });
+        await hero.or(login).first().waitFor({ state: 'visible', timeout: 30000 }).catch(() => {});
+        if (await login.isVisible().catch(() => false) && await renewSessionIfExpiring(page)) {
+          await openPathway(page, patient, pathway);
+        }
         // Reprise impossible : on remonte l'erreur d'origine (plus parlante que celle du rechargement)
-        const reloaded = await page.locator('.pw-hero').waitFor({ state: 'visible', timeout: 30000 }).then(() => true, () => false);
+        const reloaded = await hero.waitFor({ state: 'visible', timeout: 30000 }).then(() => true, () => false);
         if (!reloaded) throw error;
         await goToStep(page, step);
         const retry = (await openDomain(page, domain)).locator('.acc-item').nth(i);

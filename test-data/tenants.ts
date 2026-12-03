@@ -95,3 +95,11 @@ export function absentModules(): OptionalModule[] {
 export function withoutModuleReason(name: OptionalModule): string {
   return `${tenant.name} n'a pas le module ${name}`;
 }
+
+/**
+ * Structure NEST (le front compare le code d'API x_hi_code à « NEST ») : site de la facture et
+ * colonne Site des listes et exports des factures propres à cette structure.
+ */
+export function isNestTenant(): boolean {
+  return (structure().hiCode || TENANT).toUpperCase() === 'NEST';
+}
