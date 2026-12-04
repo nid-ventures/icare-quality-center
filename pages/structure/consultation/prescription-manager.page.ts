@@ -54,6 +54,12 @@ export class PrescriptionManagerPage {
   }
 
   private async openCreator(kind: PrescriptionKind) {
+    // Une liste déroulante restée ouverte (actes à facturer) recouvre l'en-tête : la refermer d'abord
+    const dropdown = this.page.locator('ng-dropdown-panel');
+    if (await dropdown.first().isVisible().catch(() => false)) {
+      await this.page.keyboard.press('Escape');
+      await expect(dropdown).toHaveCount(0, { timeout: 5000 }).catch(() => {});
+    }
     await this.panelHeader(kind).scrollIntoViewIfNeeded();
     await this.panelHeader(kind).click();
   }
