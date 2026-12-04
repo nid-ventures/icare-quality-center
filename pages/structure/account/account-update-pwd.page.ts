@@ -39,8 +39,15 @@ export class AccountUpdatePwdPage {
   }
 
   async expectSuccessMessage() {
-    // Message affiché une seconde avant la fermeture du modal (rMessage "bUpdate", corrigé dans le front)
-    await expect(this.successMessage).toBeVisible();
+    // Message affiché une seconde avant la fermeture du modal (rMessage "bUpdate", corrigé dans le front).
+    // En visuel (SLOWMO 1,5 s après le clic) il a déjà disparu : la fermeture du modal suffit alors,
+    // car en cas d'échec le modal reste ouvert avec « Erreur lors de la mise à jour ».
+    const error = this.root.getByText('Erreur lors de la mise à jour');
+    await expect(async () => {
+      expect(await error.isVisible(), 'Erreur lors de la mise à jour du mot de passe').toBe(false);
+      if (await this.successMessage.isVisible()) return;
+      expect(await this.modalTitle.isVisible(), 'Modal « Changer mot de passe » toujours ouvert').toBe(false);
+    }).toPass({ timeout: 15000 });
     await expect(this.modalTitle).toBeHidden({ timeout: 15000 });
   }
 
