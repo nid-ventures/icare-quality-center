@@ -306,10 +306,9 @@ test.describe('Module Dossier médical — Imagerie', () => {
       });
 
       test(`Pièces jointes "${type.label}" à la création : fichiers refusés signalés, fichiers valides du même choix gardés`, async ({ page }) => {
-        // ModalService.messageError appelle this.componentRef.instance sans vérifier qu'une fenêtre est ouverte
-        // (messageSuccess / messageInfos le vérifient) : « Cannot read properties of undefined (reading 'instance') »
-        // au premier fichier refusé, toute la sélection est perdue et aucun message n'est affiché.
-        test.fail(true, "Anomalie : un fichier refusé à la création (scanner, IRM, radiographie) fait planter l'ajout (ModalService.messageError sans fenêtre ouverte) : aucun fichier ajouté, aucun message");
+        // Avant frontend 537997b4, ModalService.messageError sans fenêtre ouverte faisait planter l'ajout : aucun
+        // fichier ajouté, aucun message. Depuis : un toast d'erreur par fichier refusé, les fichiers valides gardés.
+        const toast = (text: string | RegExp) => page.locator('.toast-error').filter({ hasText: text }).first();
         const root = await startActe(page, type.kind, type.createRoot);
         const photo = await heavyPhoto(page);
         await setFilesKeepingType(root.locator('input[type="file"]').first(), [
@@ -320,8 +319,10 @@ test.describe('Module Dossier médical — Imagerie', () => {
         ]);
         await expect(root.locator('.selected-files .selected-file-item .file-name'), 'DICOM gardé malgré les fichiers refusés')
           .toHaveText([`examen-${type.key}.dcm`], { timeout: 15000 });
-        await expect(page.getByText(`compte-rendu-${type.key}.docx : type de fichier non autorisé (accepté : DICOM, JPG, PNG, PDF)`)).toBeVisible();
-        await expect(page.getByText(`cliche-${type.key}-3mo.pdf : Fichier trop volumineux (max 2 Mo par fichier)`)).toBeVisible();
+        // Libellé du refus de type : « type de fichier non autorisé (accepté : …) » sur l'IRM, « Type de fichier non autorisé » ailleurs
+        await expect(toast(new RegExp(`compte-rendu-${type.key}[.]docx : type de fichier non autorisé`, 'i')), 'Word refusé signalé').toBeVisible();
+        await expect(toast(`cliche-${type.key}-3mo.pdf : Fichier trop volumineux (max 2 Mo par fichier)`), 'PDF de 3 Mo refusé signalé').toBeVisible();
+        await expect(toast(`photo-${type.key}.png : Fichier trop volumineux (max 2 Mo par fichier)`), 'Image de plus de 2 Mo refusée, pas réduite').toBeVisible();
       });
     });
   }
@@ -462,15 +463,14 @@ test.describe('Module Dossier médical — Imagerie', () => {
     });
 
     test('Pièces jointes : réduction de la photo signalée (tailles avant / après)', async ({ page }) => {
-      // Depuis 03e49a7c l'échographie annonce la réduction par ModalService.messageInfos, qui n'affiche rien
-      // tant qu'aucune fenêtre du service n'a été ouverte (componentRef absent) : message jamais vu
-      test.fail(true, "Anomalie : réduction d'une photo d'échographie non signalée (ModalService.messageInfos sans fenêtre ouverte n'affiche rien)");
+      // Avant frontend 537997b4 (ModalService.messageInfos sans fenêtre ouverte) ce message n'était jamais affiché ;
+      // depuis, toast d'avertissement comme sur les bilans
       const root = await startActe(page, 'ECHOGRAPHIE', 'app-echographie-simple-static');
       await new ConsultationFormPage(page, root).fill([{ name: 'type', kind: 'select', option: 'Standard' }]);
       await root.locator('input[type="file"]').first().setInputFiles({ name: 'photo-lourde.png', mimeType: 'image/png', buffer: await heavyPhoto(page) });
       await expect(root.locator('.selected-files:not(.invalid-files) .file-name')).toHaveText(['photo-lourde.jpg'], { timeout: 30000 });
-      await expect(page.getByText(/Photo\(s\) réduite\(s\) pour respecter la limite de 2 Mo, qualité diminuée : photo-lourde\.png \([\d,]+ Mo → [\d,]+ Mo\)\. Vérifiez la lisibilité avec « Aperçu »\./),
-        'Réduction de la photo signalée').toBeVisible({ timeout: 10000 });
+      await expect(page.locator('.toast-warning').filter({ hasText: /Photo\(s\) réduite\(s\) pour respecter la limite de 2 Mo, qualité diminuée : photo-lourde\.png \([\d,]+ Mo → [\d,]+ Mo\)\. Vérifiez la lisibilité avec « Aperçu »\./ }).first(),
+        'Réduction de la photo signalée (avertissement)').toBeVisible({ timeout: 10000 });
     });
 
     test("Types d'échographie : champs grossesse (région Bassin préremplie) pour l'obstétricale seulement, standard pour tous les autres", async ({ page }) => {
