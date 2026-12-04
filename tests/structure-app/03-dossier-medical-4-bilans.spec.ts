@@ -287,7 +287,39 @@ test.describe("Module Dossier médical — Bilans d'analyses", () => {
     await activateResult(page, pane);
 
     results = await new ConsultationFormPage(page, pane).fill(resultFields());
-    await pane.locator('input[type="file"][formcontrolname="attached_file"]').setInputFiles(ATTACHMENT);
+    const fileInput = pane.locator('input[type="file"][formcontrolname="attached_file"]');
+    // Depuis frontend 8541f787 : 2 Mo maximum (limite du serveur), PDF / image / Word seulement ;
+    // un fichier refusé est signalé et retiré du champ
+    await test.step('Pièce jointe de plus de 2 Mo refusée, puis format non autorisé refusé', async () => {
+      const refused = async (file: { name: string; mimeType: string; buffer: Buffer }, reason: string) => {
+        await fileInput.setInputFiles(file);
+        await expect(page.locator('.toast-error').filter({ hasText: file.name }).first())
+          .toContainText(`${file.name} : ${reason}. Accepté : PDF, JPG, PNG, Word, 2 Mo maximum.`);
+        await expect(fileInput, 'Fichier refusé retiré du champ').toHaveValue('');
+      };
+      await refused({ name: 'resultat-3mo.pdf', mimeType: 'application/pdf', buffer: Buffer.alloc(3 * 1024 * 1024, 0x20) },
+        'Fichier trop volumineux (max 2 Mo par fichier)');
+      await refused({ name: 'resultat.txt', mimeType: 'text/plain', buffer: Buffer.from('QA') }, 'Type de fichier non autorisé');
+    });
+    await test.step('Photo de plus de 2 Mo : réduite et signalée (avertissement), pas refusée', async () => {
+      const base64 = await page.evaluate(() => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 1400;
+        canvas.height = 1400;
+        const context = canvas.getContext('2d')!;
+        const image = context.createImageData(canvas.width, canvas.height);
+        for (let i = 0; i < image.data.length; i++) image.data[i] = i % 4 === 3 ? 255 : Math.floor(Math.random() * 256);
+        context.putImageData(image, 0, 0);
+        return canvas.toDataURL('image/png').split(',')[1];
+      });
+      const photo = Buffer.from(base64, 'base64');
+      expect(photo.length, 'Photo de test de plus de 2 Mo').toBeGreaterThan(2 * 1024 * 1024);
+      await fileInput.setInputFiles({ name: 'photo-resultat.png', mimeType: 'image/png', buffer: photo });
+      await expect(page.locator('.toast-warning').filter({ hasText: 'photo-resultat.png' }).first())
+        .toContainText(/Photo\(s\) réduite\(s\) pour respecter la limite de 2 Mo, qualité diminuée : photo-resultat\.png \([\d,]+ Mo → [\d,]+ Mo\)/);
+      await expect(page.locator('.toast-error').filter({ hasText: 'photo-resultat.png' }), 'Photo pas refusée').toHaveCount(0);
+    });
+    await fileInput.setInputFiles(ATTACHMENT);
 
     const inputs = pane.locator('textarea.result-input');
     await expect(inputs, 'Une zone de résultat par analyse').toHaveCount(bilanAnalyses.length);

@@ -20,6 +20,37 @@ const wordAttachment = (name: string) => ({ name, mimeType: 'application/vnd.ope
 /** PDF de `mb` Mo (taille seule vérifiée par l'application). */
 const pdfOfSize = (name: string, mb: number) => ({ name, mimeType: 'application/pdf', buffer: Buffer.alloc(Math.round(mb * 1024 * 1024), 0x20) });
 
+/** Vraie photo PNG de plus de 2 Mo (bruit aléatoire, peu compressible), dessinée dans le navigateur. */
+async function heavyPhoto(page: Page): Promise<Buffer> {
+  const base64 = await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1400;
+    canvas.height = 1400;
+    const context = canvas.getContext('2d')!;
+    const image = context.createImageData(canvas.width, canvas.height);
+    for (let i = 0; i < image.data.length; i++) image.data[i] = i % 4 === 3 ? 255 : Math.floor(Math.random() * 256);
+    context.putImageData(image, 0, 0);
+    return canvas.toDataURL('image/png').split(',')[1];
+  });
+  return Buffer.from(base64, 'base64');
+}
+
+/**
+ * Fichiers choisis avec leur type exact, même vide : setInputFiles remplace un type vide par
+ * application/octet-stream, alors que le navigateur n'en donne aucun pour un .dcm.
+ */
+async function setFilesKeepingType(input: Locator, files: { name: string; mimeType: string; buffer: Buffer }[]) {
+  await input.evaluate((el: HTMLInputElement, list) => {
+    const transfer = new DataTransfer();
+    for (const f of list) {
+      const bytes = Uint8Array.from(atob(f.b64), c => c.charCodeAt(0));
+      transfer.items.add(new File([bytes], f.name, { type: f.mimeType }));
+    }
+    el.files = transfer.files;
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }, files.map(f => ({ name: f.name, mimeType: f.mimeType, b64: f.buffer.toString('base64') })));
+}
+
 // Champs généraux, communs aux 4 types et modifiables après création (app-imaging-item / echographie-simple-item)
 const generalFields = (v: 1 | 2, withExamDate = true): FieldSpec[] => [
   { name: 'caregiverId', kind: 'select', index: v === 1 ? 0 : 1 },
@@ -230,6 +261,27 @@ test.describe('Module Dossier médical — Imagerie', () => {
         await expectDocuments(item, [doc1, doc2]);
       });
 
+      test(`Pièces jointes de l'acte "${type.label}" enregistré : DICOM accepté ; Word, PDF et photo de plus de 2 Mo refusés`, async ({ page }) => {
+        const item = await openHistoryItem(page, type.key);
+        await new ConsultationFormPage(page, item).activate('date');
+        await expect(item.getByText(/Formats acceptés ?: .*(max. 2 Mo par fichier, 10 Mo au total)/)).toBeVisible();
+        const photo = await heavyPhoto(page);
+        await setFilesKeepingType(item.locator('input[type="file"]').first(), [
+          { name: `ajout-${type.key}.dcm`, mimeType: '', buffer: Buffer.alloc(4096, 0x44) },
+          wordAttachment(`compte-rendu-${type.key}.docx`),
+          pdfOfSize(`cliche-${type.key}-3mo.pdf`, 3),
+          { name: `photo-${type.key}.png`, mimeType: 'image/png', buffer: photo },
+        ]);
+        const invalid = item.locator('.invalid-files .selected-file-item');
+        await expect(item.locator('.selected-files:not(.invalid-files) .selected-file-item').filter({ hasText: `ajout-${type.key}.dcm` }),
+          'DICOM sans type accepté').toHaveCount(1, { timeout: 15000 });
+        await expect(invalid.filter({ hasText: `compte-rendu-${type.key}.docx` }).locator('.file-error')).toHaveText('Type de fichier non autorisé');
+        await expect(invalid.filter({ hasText: `cliche-${type.key}-3mo.pdf` }).locator('.file-error')).toHaveText('Fichier trop volumineux (max 2 Mo par fichier)');
+        // Image d'examen : plus réduite depuis 03e49a7c, refusée
+        await expect(invalid.filter({ hasText: `photo-${type.key}.png` }).locator('.file-error')).toHaveText('Fichier trop volumineux (max 2 Mo par fichier)');
+        await expect(item.getByText('3 fichier(s) invalide(s) - veuillez les supprimer')).toBeVisible();
+      });
+
       test(`Supprimer l'acte "${type.label}"`, async ({ page }) => {
         const item = await openHistoryItem(page, type.key);
         // Compté une fois l'historique affiché (sinon 0 si la liste n'est pas encore chargée)
@@ -237,6 +289,39 @@ test.describe('Module Dossier médical — Imagerie', () => {
         await item.getByRole('button', { name: /^\W*Supprimer$/ }).first().click();
         await confirm(page);
         await expect(page.locator(`.imaging-item.imaging-item--${type.key}`)).toHaveCount(before - 1, { timeout: 20000 });
+      });
+
+      // Depuis frontend 8541f787 / 03e49a7c : DICOM accepté même sans type donné par le navigateur (déduit
+      // de l'extension .dcm), 2 Mo par fichier, Word refusé (réservé aux échographies et bilans), image
+      // d'examen de plus de 2 Mo refusée (pas réduite). Formulaire de création : refus annoncés par une fenêtre.
+      test(`Pièces jointes "${type.label}" à la création : DICOM (.dcm) et PDF de 1,5 Mo acceptés`, async ({ page }) => {
+        const root = await startActe(page, type.kind, type.createRoot);
+        await expect(root.getByText(/Formats acceptés ?: .*(max. 2 Mo par fichier, 10 Mo au total)/)).toBeVisible();
+        await setFilesKeepingType(root.locator('input[type="file"]').first(), [
+          { name: `examen-${type.key}.dcm`, mimeType: '', buffer: Buffer.alloc(4096, 0x44) },
+          pdfOfSize(`cliche-${type.key}-1-5mo.pdf`, 1.5),
+        ]);
+        await expect(root.locator('.selected-files .selected-file-item .file-name'), 'Fichiers acceptés : DICOM sans type, PDF de 1,5 Mo')
+          .toHaveText([`examen-${type.key}.dcm`, `cliche-${type.key}-1-5mo.pdf`], { timeout: 15000 });
+      });
+
+      test(`Pièces jointes "${type.label}" à la création : fichiers refusés signalés, fichiers valides du même choix gardés`, async ({ page }) => {
+        // ModalService.messageError appelle this.componentRef.instance sans vérifier qu'une fenêtre est ouverte
+        // (messageSuccess / messageInfos le vérifient) : « Cannot read properties of undefined (reading 'instance') »
+        // au premier fichier refusé, toute la sélection est perdue et aucun message n'est affiché.
+        test.fail(true, "Anomalie : un fichier refusé à la création (scanner, IRM, radiographie) fait planter l'ajout (ModalService.messageError sans fenêtre ouverte) : aucun fichier ajouté, aucun message");
+        const root = await startActe(page, type.kind, type.createRoot);
+        const photo = await heavyPhoto(page);
+        await setFilesKeepingType(root.locator('input[type="file"]').first(), [
+          { name: `examen-${type.key}.dcm`, mimeType: '', buffer: Buffer.alloc(4096, 0x44) },
+          wordAttachment(`compte-rendu-${type.key}.docx`),
+          pdfOfSize(`cliche-${type.key}-3mo.pdf`, 3),
+          { name: `photo-${type.key}.png`, mimeType: 'image/png', buffer: photo },
+        ]);
+        await expect(root.locator('.selected-files .selected-file-item .file-name'), 'DICOM gardé malgré les fichiers refusés')
+          .toHaveText([`examen-${type.key}.dcm`], { timeout: 15000 });
+        await expect(page.getByText(`compte-rendu-${type.key}.docx : type de fichier non autorisé (accepté : DICOM, JPG, PNG, PDF)`)).toBeVisible();
+        await expect(page.getByText(`cliche-${type.key}-3mo.pdf : Fichier trop volumineux (max 2 Mo par fichier)`)).toBeVisible();
       });
     });
   }
@@ -305,24 +390,87 @@ test.describe('Module Dossier médical — Imagerie', () => {
       await expectDocuments(item, ['compte-rendu-echo.docx']);
     });
 
-    test('Pièces jointes : Word accepté, autre format refusé, 10 Mo maximum', async ({ page }) => {
+    test("Compte rendu Word enregistré : téléchargé à l'aperçu, pas ouvert dans un onglet", async ({ page }) => {
+      const item = await openHistoryItem(page, 'echographie');
+      // Formulaire verrouillé : boutons des pièces jointes désactivés, « Activer » d'abord
+      await new ConsultationFormPage(page, item).activate('date');
+      const doc = item.locator('.selected-files:not(.invalid-files) .selected-file-item').filter({ hasText: 'compte-rendu-echo.docx' });
+      const download = page.waitForEvent('download', { timeout: 30000 });
+      await doc.locator('.btn-preview-file').click();
+      expect((await download).suggestedFilename(), 'Fichier Word téléchargé sous son nom').toBe('compte-rendu-echo.docx');
+      // L'onglet ouvert pendant le téléchargement (geste de l'utilisateur) est refermé : aucun onglet ne reste
+      await expect.poll(() => page.context().pages().length, { timeout: 10000, message: 'Aucun onglet resté ouvert' }).toBe(1);
+    });
+
+    // Limites du serveur (hi-medicalact, multipart) contrôlées avant l'envoi depuis frontend 8541f787 :
+    // 2 Mo par fichier, 10 Mo pour l'ensemble des nouveaux fichiers d'un enregistrement.
+    test('Pièces jointes : Word accepté, autre format refusé, 2 Mo maximum par fichier', async ({ page }) => {
       const root = await startActe(page, 'ECHOGRAPHIE', 'app-echographie-simple-static');
       await new ConsultationFormPage(page, root).fill([{ name: 'type', kind: 'select', option: 'Standard' }]);
-      await expect(root.getByText(/Formats acceptés: PDF, JPG, PNG, Word \(max\. 10MB\)/)).toBeVisible();
+      await expect(root.getByText('Formats acceptés: PDF, JPG, PNG, Word (max. 2 Mo par fichier, 10 Mo au total ; photos plus lourdes réduites automatiquement)')).toBeVisible();
       await root.locator('input[type="file"]').first().setInputFiles([
         wordAttachment('compte-rendu.docx'),
-        pdfOfSize('examen-3mo.pdf', 3),
+        pdfOfSize('examen-1-5mo.pdf', 1.5),
         { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('QA') },
-        pdfOfSize('examen-11mo.pdf', 11),
+        pdfOfSize('examen-3mo.pdf', 3),
       ]);
       const valid = root.locator('.selected-files:not(.invalid-files) .selected-file-item');
       const invalid = root.locator('.invalid-files .selected-file-item');
-      await expect(valid.locator('.file-name'), 'Fichiers acceptés : Word, PDF de 3 Mo (plus de 2 Mo autorisé)')
-        .toHaveText(['compte-rendu.docx', 'examen-3mo.pdf'], { timeout: 15000 });
+      await expect(valid.locator('.file-name'), 'Fichiers acceptés : Word, PDF de 1,5 Mo')
+        .toHaveText(['compte-rendu.docx', 'examen-1-5mo.pdf'], { timeout: 15000 });
       await expect(valid.filter({ hasText: 'compte-rendu.docx' }).locator('.fa-file-word'), 'Icône Word').toHaveCount(1);
       await expect(invalid.filter({ hasText: 'notes.txt' }).locator('.file-error')).toHaveText('Type de fichier non autorisé (accepté : PDF, JPG, PNG, Word)');
-      await expect(invalid.filter({ hasText: 'examen-11mo.pdf' }).locator('.file-error')).toHaveText('Fichier trop volumineux (max 10 Mo)');
+      await expect(invalid.filter({ hasText: 'examen-3mo.pdf' }).locator('.file-error')).toHaveText('Fichier trop volumineux (max 2 Mo par fichier)');
       await expect(root.getByText('2 fichier(s) invalide(s) - veuillez les supprimer')).toBeVisible();
+    });
+
+    test('Pièces jointes : 10 Mo au total par enregistrement, ajouts successifs compris', async ({ page }) => {
+      const root = await startActe(page, 'ECHOGRAPHIE', 'app-echographie-simple-static');
+      await new ConsultationFormPage(page, root).fill([{ name: 'type', kind: 'select', option: 'Standard' }]);
+      const input = root.locator('input[type="file"]').first();
+      const valid = root.locator('.selected-files:not(.invalid-files) .selected-file-item');
+      const invalid = root.locator('.invalid-files .selected-file-item');
+      const tooMuch = 'Total des pièces jointes trop élevé (max 10 Mo par enregistrement)';
+      await test.step('6 PDF de 1,9 Mo choisis ensemble : les 5 premiers (9,5 Mo) acceptés, le 6e refusé', async () => {
+        await input.setInputFiles([1, 2, 3, 4, 5, 6].map(n => pdfOfSize(`part-${n}.pdf`, 1.9)));
+        await expect(valid.locator('.file-name')).toHaveText(['part-1.pdf', 'part-2.pdf', 'part-3.pdf', 'part-4.pdf', 'part-5.pdf'], { timeout: 15000 });
+        await expect(invalid.filter({ hasText: 'part-6.pdf' }).locator('.file-error')).toHaveText(tooMuch);
+      });
+      await test.step('Ajout suivant de 0,5 Mo : refusé, le total dépasserait encore 10 Mo', async () => {
+        await input.setInputFiles(pdfOfSize('ajout-0-5mo.pdf', 0.5));
+        await expect(invalid.filter({ hasText: 'ajout-0-5mo.pdf' }).locator('.file-error')).toHaveText(tooMuch);
+        await expect(valid, 'Fichiers acceptés inchangés').toHaveCount(5);
+      });
+      await test.step('Un fichier retiré libère sa place : le même ajout est accepté', async () => {
+        await valid.filter({ hasText: 'part-5.pdf' }).locator('.btn-remove-file').click();
+        await expect(valid).toHaveCount(4);
+        await input.setInputFiles(pdfOfSize('ajout-bis-0-5mo.pdf', 0.5));
+        await expect(valid.filter({ hasText: 'ajout-bis-0-5mo.pdf' })).toHaveCount(1, { timeout: 15000 });
+      });
+    });
+
+    test('Pièces jointes : photo de plus de 2 Mo réduite dans le navigateur puis acceptée', async ({ page }) => {
+      const root = await startActe(page, 'ECHOGRAPHIE', 'app-echographie-simple-static');
+      await new ConsultationFormPage(page, root).fill([{ name: 'type', kind: 'select', option: 'Standard' }]);
+      const photo = await heavyPhoto(page);
+      expect(photo.length, 'Photo de test de plus de 2 Mo').toBeGreaterThan(2 * 1024 * 1024);
+      await root.locator('input[type="file"]').first().setInputFiles({ name: 'photo-lourde.png', mimeType: 'image/png', buffer: photo });
+      // Une photo PNG trop lourde est réenregistrée en JPEG (extension changée)
+      await expect(root.locator('.selected-files:not(.invalid-files) .file-name'), 'Photo réduite acceptée')
+        .toHaveText(['photo-lourde.jpg'], { timeout: 30000 });
+      await expect(root.locator('.invalid-files .selected-file-item'), 'Aucun fichier refusé').toHaveCount(0);
+    });
+
+    test('Pièces jointes : réduction de la photo signalée (tailles avant / après)', async ({ page }) => {
+      // Depuis 03e49a7c l'échographie annonce la réduction par ModalService.messageInfos, qui n'affiche rien
+      // tant qu'aucune fenêtre du service n'a été ouverte (componentRef absent) : message jamais vu
+      test.fail(true, "Anomalie : réduction d'une photo d'échographie non signalée (ModalService.messageInfos sans fenêtre ouverte n'affiche rien)");
+      const root = await startActe(page, 'ECHOGRAPHIE', 'app-echographie-simple-static');
+      await new ConsultationFormPage(page, root).fill([{ name: 'type', kind: 'select', option: 'Standard' }]);
+      await root.locator('input[type="file"]').first().setInputFiles({ name: 'photo-lourde.png', mimeType: 'image/png', buffer: await heavyPhoto(page) });
+      await expect(root.locator('.selected-files:not(.invalid-files) .file-name')).toHaveText(['photo-lourde.jpg'], { timeout: 30000 });
+      await expect(page.getByText(/Photo\(s\) réduite\(s\) pour respecter la limite de 2 Mo, qualité diminuée : photo-lourde\.png \([\d,]+ Mo → [\d,]+ Mo\)\. Vérifiez la lisibilité avec « Aperçu »\./),
+        'Réduction de la photo signalée').toBeVisible({ timeout: 10000 });
     });
 
     test("Types d'échographie : champs grossesse (région Bassin préremplie) pour l'obstétricale seulement, standard pour tous les autres", async ({ page }) => {
